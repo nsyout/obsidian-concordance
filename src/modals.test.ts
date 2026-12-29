@@ -32,9 +32,10 @@ function plan(
       source,
     },
     status,
+    sourceContent: "",
     childFiles: [],
     generatedLinks: [],
-    stats: { added: [], removed: [], unchanged: [], ...stats },
+    stats: { added: [], removed: [], unchanged: [], relinked: [], ...stats },
     nextContent: status === "changed" ? "next" : null,
     error,
   };
@@ -105,6 +106,15 @@ describe("current update confirmation", () => {
     expect(labels).toContain("Links added: 2");
     expect(labels).toContain("Links removed: 1");
     expect(labels).toContain("Unchanged links: 1");
+  });
+
+  it("lists relinked links separately from added and removed ones", () => {
+    void confirmCurrentUpdate(app, plan("Art", "changed", { relinked: ["Notes → X/Notes"] }));
+
+    const labels = lastModal().contentEl.textOf("span").join(" ");
+    expect(labels).toContain("Links relinked (same note, new link text): 1");
+    expect(labels).toContain("Links added: 0");
+    expect(labels).toContain("Links removed: 0");
   });
 
   it("resolves true on update and false on cancel", async () => {

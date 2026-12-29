@@ -91,3 +91,70 @@ emit makes the rewrite a no-op.
 
 Note that "Automatically update internal links" was `false` in this freshly
 created vault, so this only affects users who have turned it on.
+
+## Duplicate note names
+
+Measured against Obsidian 1.16.2 on 2026-12-29 with `test-vault/dupe-probe.js`
+in a disposable vault. Each case started from a note `X/NoteN.md` and an index
+`I/IndexN.md` holding `[[NoteN]]`, `[[NoteN|My alias]]` and `[[NoteN#Heading]]`,
+then made a second note with the same name. The probe covered every
+"New link format" with "Automatically update internal links" on and off, and
+reached the files through the API (`vault.create`, `fileManager.createNewMarkdownFile`,
+`fileManager.renameFile`), not through the UI.
+
+### Creating a duplicate rewrites nothing
+
+Creating a same-named note never changed an existing link and never showed a
+prompt, under any setting. Existing bare links then open whichever note
+Obsidian ranks first:
+
+| Duplicate created              | Bare `[[Name]]` from the index opens |
+| ------------------------------ | ------------------------------------ |
+| `Name.md` at the vault root    | the new root note (always)           |
+| `Aaa/Alpha.md`, original `Zorig/Alpha.md` | the new note           |
+| `Y/Note.md`, original `X/Note.md` | the original                      |
+| either, link from the duplicate's own folder | the same-folder note  |
+
+The ranking is neither creation order nor plain alphabetical order (a
+case-only pair, `Ccase/beta` then `Bcase/Beta`, kept the older note). A bare
+link that opens the right note today can switch later because of a note
+created anywhere in the vault. Forum reports of a prompt on note creation
+could not be reproduced through the API; they may come from UI-only paths.
+
+### Renaming or moving into a clash rewrites links to the full path
+
+When a rename or move produced the duplicate, Obsidian rewrote every existing
+link to the original note to its full vault path, keeping aliases and
+subpaths:
+
+    - [[Note5]]              ->  - [[X5/Note5]]
+    - [[Note5|My alias]]     ->  - [[X5/Note5|My alias]]
+    - [[Note5#Heading]]      ->  - [[X5/Note5#Heading]]
+
+This happened with "Automatically update internal links" off as well, which
+may be because the API call skips the UI prompt.
+
+### What `fileToLinktext` returns
+
+| New link format | Unique name | After a duplicate appears |
+| --------------- | ----------- | ------------------------- |
+| shortest        | `Note1`     | `X1/Note1` (full vault path, not the shortest suffix) |
+| relative        | `../X15/Note15` | unchanged             |
+| absolute        | `X23/Note23` | unchanged                |
+
+Names that differ only in case count as duplicates.
+
+### What Concordance does with this
+
+`linkStyle="auto"` follows the "shortest" behavior: the bare name while it is
+unique in the vault (compared without regard to case), the full vault path once
+it is not. It does not call `fileToLinktext`, because in a vault set to
+relative or absolute paths that would rewrite every generated link.
+
+Because the link text for a note can change when an unrelated note is created
+or deleted, each existing link is resolved with `getFirstLinkpathDest` before
+the new block is written. An old link that opens a note still in the index is
+reported as relinked ("Notes → X/Notes") instead of removed and added, and its
+alias and subpath move to the new link text, as Obsidian does on rename. An old
+link that now opens a different note, such as a new root-level twin, is
+reported as removed.

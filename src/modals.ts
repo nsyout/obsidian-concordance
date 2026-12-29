@@ -112,6 +112,11 @@ class CurrentUpdateModal extends Modal {
         items: this.plan.stats.removed,
       },
       {
+        label: "Links relinked (same note, new link text)",
+        count: this.plan.stats.relinked.length,
+        items: this.plan.stats.relinked,
+      },
+      {
         label: "Unchanged links",
         count: this.plan.stats.unchanged.length,
         items: this.plan.stats.unchanged,
@@ -181,6 +186,11 @@ class BulkUpdateModal extends Modal {
         label: "Total links removed",
         count: sumLinks(changedPlans, "removed"),
         items: linkChangeSummaries(changedPlans, "removed"),
+      },
+      {
+        label: "Total links relinked",
+        count: sumLinks(changedPlans, "relinked"),
+        items: linkChangeSummaries(changedPlans, "relinked"),
       },
       {
         label: "Missing auto-index blocks",
@@ -275,6 +285,11 @@ class UpdateCheckModal extends Modal {
         label: "Total links to remove",
         count: sumLinks(changedPlans, "removed"),
         items: linkChangeSummaries(changedPlans, "removed"),
+      },
+      {
+        label: "Total links to relink",
+        count: sumLinks(changedPlans, "relinked"),
+        items: linkChangeSummaries(changedPlans, "relinked"),
       },
       { label: "Up to date", count: unchangedPlans.length, items: planNames(unchangedPlans) },
       {

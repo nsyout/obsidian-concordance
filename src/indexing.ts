@@ -7,6 +7,7 @@ import {
   getLinkStats,
   inspectGeneratedBlock,
   replaceGeneratedBlock,
+  startMarkerMatchesEndMarker,
 } from "./block";
 import type { IndexBlockConfig } from "./block";
 import type { ConcordanceSettings } from "./settings";
@@ -28,6 +29,10 @@ export function validateSettings(settings: ConcordanceSettings): string | null {
 
   if (settings.startMarker === settings.endMarker) {
     return "Concordance start and end markers must be different.";
+  }
+
+  if (startMarkerMatchesEndMarker(settings)) {
+    return "Concordance end marker must not begin like the start marker followed by a space.";
   }
 
   if (!settings.childFilenamePrefixTemplate.includes("{PREFIX}")) {
@@ -107,9 +112,16 @@ export async function createUpdatePlan(
   const blockConfig =
     inspection.status === "found" ? inspection.config : getDefaultBlockConfig(settings);
   const childFiles = findChildFiles(context, index, settings, blockConfig);
-  const generatedLinks = childFiles.map((file) => getLinkTarget(file, index, blockConfig));
+  const ambiguousNames = findAmbiguousBasenames(context.vault.getMarkdownFiles());
+  const generatedLinks = childFiles.map((file) =>
+    getLinkTarget(file, index, blockConfig, ambiguousNames),
+  );
+  const existingTargets =
+    inspection.status === "found" ? extractWikilinkTargets(inspection.existingBlock) : [];
+  const relinks = findRelinks(context, index, existingTargets, childFiles, generatedLinks);
   const preservedLinkParts = collectPreservedLinkParts(
     inspection.status === "found" ? inspection.existingBlock : null,
+    relinks,
   );
   const generatedBlock = buildGeneratedBlock(
     generatedLinks,
@@ -119,12 +131,13 @@ export async function createUpdatePlan(
   );
   const block = replaceGeneratedBlock(content, generatedBlock, addMissingBlock, settings);
   const existingLinks = block.existingBlock ? extractWikilinkTargets(block.existingBlock) : [];
-  const stats = getLinkStats(existingLinks, generatedLinks);
+  const stats = getLinkStats(existingLinks, generatedLinks, relinks);
 
   if (block.status === "malformed-block") {
     return {
       index,
       status: "malformed-block",
+      sourceContent: content,
       childFiles,
       generatedLinks,
       stats,
@@ -137,6 +150,7 @@ export async function createUpdatePlan(
     return {
       index,
       status: "missing-block",
+      sourceContent: content,
       childFiles,
       generatedLinks,
       stats,
@@ -148,6 +162,7 @@ export async function createUpdatePlan(
   return {
     index,
     status: block.nextContent === content ? "unchanged" : "changed",
+    sourceContent: content,
     childFiles,
     generatedLinks,
     stats,
@@ -163,12 +178,90 @@ export async function createAllUpdatePlans(
   const candidateFiles = context.vault
     .getMarkdownFiles()
     .filter((file) => !isExcludedFile(file, settings));
-  const candidates = await Promise.all(
-    candidateFiles.map((file) => getIndexFileInfo(context, file, settings)),
+  const candidates = await mapInBatches(candidateFiles, (file) =>
+    getIndexFileInfo(context, file, settings),
   );
   const indexes = candidates.filter((index): index is IndexInfo => Boolean(index));
 
-  return Promise.all(indexes.map((index) => createUpdatePlan(context, index, settings, false)));
+  return mapInBatches(indexes, (index) => createUpdatePlan(context, index, settings, false));
+}
+
+// Finding marker-only indexes means reading every note. Reading them all at
+// once holds the whole vault in memory, which a large vault on a phone may not
+// survive, so read a bounded number at a time.
+const READ_BATCH_SIZE = 50;
+
+async function mapInBatches<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+
+  for (let start = 0; start < items.length; start += READ_BATCH_SIZE) {
+    const batch = items.slice(start, start + READ_BATCH_SIZE);
+    results.push(...(await Promise.all(batch.map(fn))));
+  }
+
+  return results;
+}
+
+/**
+ * Find generated links whose text differs from an existing link that opens the
+ * same note, returned as new target to old target.
+ *
+ * Link text can change while the note stays the same: a bare `[[Notes]]`
+ * becomes `[[X/Notes]]` once another note named Notes exists, and a linkStyle
+ * change or an Obsidian rename rewrites text too. Matching by text alone would
+ * report that as a removal plus an addition and drop any alias or heading on
+ * the old link. So each old target is resolved, from the index note, to the
+ * note it opens now, the way Obsidian would follow it.
+ *
+ * An old link that resolves to nothing, or to a note no longer in the index,
+ * stays a removal.
+ */
+function findRelinks(
+  context: IndexingContext,
+  index: IndexInfo,
+  existingTargets: string[],
+  childFiles: TFile[],
+  generatedLinks: string[],
+): Map<string, string> {
+  const relinks = new Map<string, string>();
+  const metadataCache = context.metadataCache as Partial<MetadataCache>;
+
+  if (typeof metadataCache.getFirstLinkpathDest !== "function") {
+    return relinks;
+  }
+
+  const generated = new Set(generatedLinks);
+  const existing = new Set(existingTargets);
+  const oldTargetByPath = new Map<string, string>();
+
+  for (const target of existingTargets) {
+    if (generated.has(target)) {
+      continue;
+    }
+
+    const path = metadataCache.getFirstLinkpathDest.call(
+      context.metadataCache,
+      target,
+      index.file.path,
+    )?.path;
+    if (path && !oldTargetByPath.has(path)) {
+      oldTargetByPath.set(path, target);
+    }
+  }
+
+  childFiles.forEach((file, position) => {
+    const newTarget = generatedLinks[position];
+    const oldTarget = oldTargetByPath.get(file.path);
+
+    if (newTarget === undefined || existing.has(newTarget) || oldTarget === undefined) {
+      return;
+    }
+
+    relinks.set(newTarget, oldTarget);
+    oldTargetByPath.delete(file.path);
+  });
+
+  return relinks;
 }
 
 function isValidIndexFilenameTemplate(template: string): boolean {
@@ -229,13 +322,9 @@ function findPrefixChildFiles(
 ): TFile[] {
   const childPrefix = renderTemplate(settings.childFilenamePrefixTemplate, index);
 
-  return filterCandidateFiles(files, index, settings, (file) => {
-    if (!file.basename.startsWith(childPrefix)) {
-      return false;
-    }
-
-    return parseIndexFile(file, settings)?.prefix !== index.prefix;
-  }).sort(getFileSort(blockConfig));
+  return filterCandidateFiles(files, index, settings, (file) =>
+    file.basename.startsWith(childPrefix),
+  ).sort(getFileSort(blockConfig));
 }
 
 function findFolderChildFiles(
@@ -268,7 +357,7 @@ function findTagChildFiles(
     return [];
   }
 
-  const tag = normalizeTag(configuredTag);
+  const tag = normalizeTag(configuredTag).toLowerCase();
 
   return filterCandidateFiles(files, index, settings, (file) => {
     return getAllTagsFromCache(metadataCache.getFileCache(file)).has(tag);
@@ -325,12 +414,43 @@ function isInFolderScope(file: TFile, targetFolder: string, includeSubfolders: b
   return getFolderPath(file.path) === targetFolder;
 }
 
-function getLinkTarget(file: TFile, index: IndexInfo, blockConfig: IndexBlockConfig): string {
+/**
+ * Basenames, lowercased, that more than one note in the vault shares. Obsidian
+ * resolves names without regard to case, so a bare [[Notes]] link to any of
+ * them may open a different note than the one meant.
+ */
+function findAmbiguousBasenames(files: TFile[]): Set<string> {
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+
+  for (const file of files) {
+    const name = file.basename.toLowerCase();
+    if (seen.has(name)) {
+      ambiguous.add(name);
+    }
+    seen.add(name);
+  }
+
+  return ambiguous;
+}
+
+function getLinkTarget(
+  file: TFile,
+  index: IndexInfo,
+  blockConfig: IndexBlockConfig,
+  ambiguousNames: ReadonlySet<string>,
+): string {
   if (blockConfig.linkStyle === "name") {
     return file.basename;
   }
 
   if (blockConfig.linkStyle === "path") {
+    return stripMarkdownExtension(file.path);
+  }
+
+  // A full vault path wins over any name match, so it is the one link text
+  // that cannot land on a same-named note elsewhere.
+  if (ambiguousNames.has(file.basename.toLowerCase())) {
     return stripMarkdownExtension(file.path);
   }
 
@@ -372,6 +492,8 @@ function normalizeTag(tag: string): string {
   return trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
 }
 
+// Obsidian treats #Project and #project as one tag, so every tag is compared
+// lowercased.
 function getAllTagsFromCache(cache: CachedMetadata | null): Set<string> {
   const tags = new Set<string>();
 
@@ -381,7 +503,7 @@ function getAllTagsFromCache(cache: CachedMetadata | null): Set<string> {
 
   if (cache.tags) {
     for (const entry of cache.tags) {
-      tags.add(entry.tag);
+      tags.add(entry.tag.toLowerCase());
     }
   }
 
@@ -390,13 +512,13 @@ function getAllTagsFromCache(cache: CachedMetadata | null): Set<string> {
   if (Array.isArray(frontmatterTags)) {
     for (const entry of frontmatterTags) {
       if (typeof entry === "string" && entry.length > 0) {
-        tags.add(normalizeTag(entry));
+        tags.add(normalizeTag(entry).toLowerCase());
       }
     }
   } else if (typeof frontmatterTags === "string" && frontmatterTags.length > 0) {
     for (const entry of frontmatterTags.split(/[\s,]+/)) {
       if (entry.length > 0) {
-        tags.add(normalizeTag(entry));
+        tags.add(normalizeTag(entry).toLowerCase());
       }
     }
   }
@@ -552,5 +674,8 @@ function isExcludedFolder(file: TFile, settings: ConcordanceSettings): boolean {
 }
 
 function isExcludedFilename(file: TFile, settings: ConcordanceSettings): boolean {
-  return settings.excludedFilenameTerms.some((term) => file.basename.includes(term));
+  // An empty term is contained in every name and would exclude the whole vault.
+  return settings.excludedFilenameTerms.some(
+    (term) => term.length > 0 && file.basename.includes(term),
+  );
 }

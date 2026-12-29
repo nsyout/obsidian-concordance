@@ -54,14 +54,18 @@ export function inspectGeneratedBlock(
   content: string,
   settings: ConcordanceSettings,
 ): BlockInspection {
-  const startMarkers = findStartMarkers(content, settings.startMarker);
-  const endCount = countOccurrences(content, settings.endMarker);
+  // Search a copy with code blanked out, so a note that shows the markers in a
+  // code fence or inline code is not mistaken for an index and rewritten. The
+  // copy keeps every offset, so indexes found in it apply to the original.
+  const searchable = maskCode(content);
+  const startMarkers = findStartMarkers(searchable, settings.startMarker);
+  const endMarkers = findEndMarkers(searchable, settings.endMarker);
 
-  if (startMarkers.length === 0 && endCount === 0) {
+  if (startMarkers.length === 0 && endMarkers.length === 0) {
     return { status: "missing-block" };
   }
 
-  if (startMarkers.length !== 1 || endCount !== 1) {
+  if (startMarkers.length !== 1 || endMarkers.length !== 1) {
     return {
       status: "malformed-block",
       existingBlock: null,
@@ -70,8 +74,9 @@ export function inspectGeneratedBlock(
   }
 
   const startMarker = startMarkers[0];
-  const endIndex = content.indexOf(settings.endMarker);
-  const blockEndIndex = endIndex + settings.endMarker.length;
+  const endMarker = endMarkers[0];
+  const endIndex = endMarker.index;
+  const blockEndIndex = endIndex + endMarker.length;
 
   if (startMarker.index > endIndex) {
     return {
@@ -101,19 +106,22 @@ export function replaceGeneratedBlock(
   | { status: "missing-block"; existingBlock: null }
   | { status: "malformed-block"; existingBlock: string | null; error: string } {
   const inspection = inspectGeneratedBlock(content, settings);
+  // Blocks are built with \n. Match the note so a CRLF note stays CRLF.
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const block = eol === "\n" ? generatedBlock : generatedBlock.replace(/\r?\n/g, eol);
 
   if (inspection.status === "missing-block") {
     if (!addMissingBlock) {
       return { status: "missing-block", existingBlock: null };
     }
 
-    const separator = content.endsWith("\n") ? "\n" : "\n\n";
+    const separator = content.endsWith("\n") ? eol : `${eol}${eol}`;
     const heading = settings.autoIndexHeading.trim();
-    const insertedBlock = heading.length > 0 ? `## ${heading}\n${generatedBlock}` : generatedBlock;
+    const insertedBlock = heading.length > 0 ? `## ${heading}${eol}${block}` : block;
 
     return {
       status: "found",
-      nextContent: `${content}${separator}${insertedBlock}\n`,
+      nextContent: `${content}${separator}${insertedBlock}${eol}`,
       existingBlock: "",
     };
   }
@@ -128,7 +136,7 @@ export function replaceGeneratedBlock(
 
   return {
     status: "found",
-    nextContent: `${content.slice(0, inspection.startIndex)}${generatedBlock}${content.slice(inspection.blockEndIndex)}`,
+    nextContent: `${content.slice(0, inspection.startIndex)}${block}${content.slice(inspection.blockEndIndex)}`,
     existingBlock: inspection.existingBlock,
   };
 }
@@ -170,9 +178,15 @@ export function extractWikilinkTargets(content: string): string[] {
 /**
  * Aliases and subpaths are hand-added by users inside the generated block.
  * Carry them across regeneration so rewriting the block does not discard them.
+ *
+ * `relinks` maps a new link target to the old target text that opened the same
+ * note, for when the link text changed (say `Notes` became `X/Notes` because a
+ * second note named Notes appeared). The alias and subpath follow the note, as
+ * they do when Obsidian itself rewrites a link on rename.
  */
 export function collectPreservedLinkParts(
   existingBlock: string | null,
+  relinks: ReadonlyMap<string, string> = new Map(),
 ): Map<string, WikilinkEntry> {
   const preserved = new Map<string, WikilinkEntry>();
 
@@ -186,74 +200,186 @@ export function collectPreservedLinkParts(
     }
   }
 
+  for (const [newTarget, oldTarget] of relinks) {
+    const kept = preserved.get(oldTarget);
+    if (kept && !preserved.has(newTarget)) {
+      preserved.set(newTarget, { ...kept, target: newTarget });
+    }
+  }
+
   return preserved;
 }
 
-export function getLinkStats(existingLinks: string[], generatedLinks: string[]): LinkStats {
+/**
+ * Compare old and new link targets. A target whose text changed but which
+ * still opens the same note (per `relinks`, new target to old target) counts
+ * as relinked, reported as "old → new", rather than as one removal and one
+ * addition.
+ */
+export function getLinkStats(
+  existingLinks: string[],
+  generatedLinks: string[],
+  relinks: ReadonlyMap<string, string> = new Map(),
+): LinkStats {
   const existing = new Set(existingLinks);
   const generated = new Set(generatedLinks);
+  const relinkedOld = new Set(relinks.values());
 
   return {
-    added: generatedLinks.filter((link) => !existing.has(link)),
-    removed: existingLinks.filter((link) => !generated.has(link)),
+    added: generatedLinks.filter((link) => !existing.has(link) && !relinks.has(link)),
+    removed: existingLinks.filter((link) => !generated.has(link) && !relinkedOld.has(link)),
     unchanged: generatedLinks.filter((link) => existing.has(link)),
+    relinked: generatedLinks
+      .filter((link) => !existing.has(link) && relinks.has(link))
+      .map((link) => `${relinks.get(link)} → ${link}`),
   };
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
- * Derive an attribute-aware pattern from any configured marker that closes with
- * `%%`, so custom markers accept attributes the same way the default one does.
- * Returns null for marker shapes we cannot split, leaving the literal fallback.
+ * Split a marker that closes with `%%` into the text before that `%%`, or
+ * return null for marker shapes that cannot be split, which then match
+ * literally.
  */
-function buildStartMarkerPattern(configuredStartMarker: string): RegExp | null {
-  const trimmed = configuredStartMarker.trimEnd();
+function splitPercentMarker(configuredMarker: string): string | null {
+  const trimmed = configuredMarker.trimEnd();
 
   if (!trimmed.endsWith("%%")) {
     return null;
   }
 
   const prefix = trimmed.slice(0, -2).trimEnd();
+  return prefix.length === 0 ? null : prefix;
+}
 
-  if (prefix.length === 0) {
+/** Whitespace in a marker matches any amount of whitespace, including none. */
+function flexibleWhitespace(text: string): string {
+  return escapeRegExp(text).replace(/\s+/g, "\\s*");
+}
+
+/**
+ * Derive an attribute-aware pattern from any configured marker that closes with
+ * `%%`, so custom markers accept attributes the same way the default one does.
+ * The prefix must be followed by whitespace or the closing `%%`, so that
+ * `%% concordance:startled %%` and an end marker such as `%% toc-end %%` do
+ * not count as start markers.
+ */
+function buildStartMarkerPattern(configuredStartMarker: string): RegExp | null {
+  const prefix = splitPercentMarker(configuredStartMarker);
+
+  if (prefix === null) {
     return null;
   }
 
-  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s*");
-
-  return new RegExp(`${escaped}(?<attributes>.*?)%%`, "g");
+  return new RegExp(`${flexibleWhitespace(prefix)}(?=\\s|%%)(?<attributes>.*?)%%`, "g");
 }
 
-function findStartMarkers(
-  content: string,
-  configuredStartMarker: string,
-): Array<{ index: number; text: string; attributes: string }> {
-  const markerPattern = buildStartMarkerPattern(configuredStartMarker);
+/** The end marker takes no attributes, but tolerates whitespace like the start. */
+function buildEndMarkerPattern(configuredEndMarker: string): RegExp | null {
+  const prefix = splitPercentMarker(configuredEndMarker);
 
-  if (markerPattern) {
-    const markers: Array<{ index: number; text: string; attributes: string }> = [];
-    let match = markerPattern.exec(content);
-
-    while (match) {
-      markers.push({
-        index: match.index,
-        text: match[0],
-        attributes: match.groups?.attributes?.trim() ?? "",
-      });
-      match = markerPattern.exec(content);
-    }
-
-    return markers;
+  if (prefix === null) {
+    return null;
   }
 
-  const markers: Array<{ index: number; text: string; attributes: string }> = [];
-  let index = content.indexOf(configuredStartMarker);
+  return new RegExp(`${flexibleWhitespace(prefix)}\\s*%%`, "g");
+}
 
-  while (index !== -1) {
-    markers.push({ index, text: configuredStartMarker, attributes: "" });
-    index = content.indexOf(configuredStartMarker, index + configuredStartMarker.length);
+/**
+ * True when the configured start marker would also match the configured end
+ * marker, which makes every block look like it has two start markers.
+ */
+export function startMarkerMatchesEndMarker(settings: ConcordanceSettings): boolean {
+  return findStartMarkers(settings.endMarker, settings.startMarker).length > 0;
+}
+
+interface MarkerMatch {
+  index: number;
+  length: number;
+  text: string;
+  attributes: string;
+}
+
+function findPatternMatches(content: string, pattern: RegExp): MarkerMatch[] {
+  const markers: MarkerMatch[] = [];
+  let match = pattern.exec(content);
+
+  while (match) {
+    markers.push({
+      index: match.index,
+      length: match[0].length,
+      text: match[0],
+      attributes: match.groups?.attributes?.trim() ?? "",
+    });
+    match = pattern.exec(content);
   }
 
   return markers;
+}
+
+function findLiteralMatches(content: string, marker: string): MarkerMatch[] {
+  const markers: MarkerMatch[] = [];
+  let index = content.indexOf(marker);
+
+  while (index !== -1) {
+    markers.push({ index, length: marker.length, text: marker, attributes: "" });
+    index = content.indexOf(marker, index + marker.length);
+  }
+
+  return markers;
+}
+
+function findStartMarkers(content: string, configuredStartMarker: string): MarkerMatch[] {
+  const pattern = buildStartMarkerPattern(configuredStartMarker);
+  return pattern
+    ? findPatternMatches(content, pattern)
+    : findLiteralMatches(content, configuredStartMarker);
+}
+
+function findEndMarkers(content: string, configuredEndMarker: string): MarkerMatch[] {
+  const pattern = buildEndMarkerPattern(configuredEndMarker);
+  return pattern
+    ? findPatternMatches(content, pattern)
+    : findLiteralMatches(content, configuredEndMarker);
+}
+
+/**
+ * Return content with fenced code blocks and inline code replaced by spaces,
+ * keeping its length and every line break, so offsets found in the result
+ * point at the same characters in the original.
+ */
+export function maskCode(content: string): string {
+  const lines = content.split("\n");
+  let fence: { char: string; length: number } | null = null;
+
+  const masked = lines.map((line) => {
+    const opener = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+
+    if (fence) {
+      const closer = /^ {0,3}(`{3,}|~{3,})\s*\r?$/.exec(line);
+      if (closer && closer[1][0] === fence.char && closer[1].length >= fence.length) {
+        fence = null;
+      }
+      return blank(line);
+    }
+
+    if (opener) {
+      fence = { char: opener[1][0], length: opener[1].length };
+      return blank(line);
+    }
+
+    // An inline code span closes on a backtick run of the same length.
+    return line.replace(/(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, blank);
+  });
+
+  return masked.join("\n");
+}
+
+function blank(text: string): string {
+  return text.replace(/[^\r]/g, " ");
 }
 
 function parseBlockConfig(startMarker: string, attributes: string): IndexBlockConfig {

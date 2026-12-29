@@ -110,7 +110,12 @@ Attributes are written inside the start marker as `key="value"` pairs.
 | `sort`              | all        | `name`, `path`                            | `path`         |
 
 `linkStyle="auto"` picks the basename for in-folder matches and the full path
-for subfolder matches so wikilinks resolve unambiguously.
+for subfolder matches so wikilinks resolve unambiguously. It also uses the
+full path for any note whose name another note in the vault shares, since a
+bare `[[Name]]` could open either one. `linkStyle="name"` always uses the bare
+name.
+
+Tag matching ignores case, as Obsidian does: `tag="project"` finds `#Project`.
 
 ### Examples
 
@@ -152,6 +157,11 @@ for subfolder matches so wikilinks resolve unambiguously.
   `%% concordance:end %%`. Everything else in a file is preserved.
 - If the markers are missing or duplicated, no write happens and you receive
   a notice describing the problem.
+- Markers inside a fenced code block or inline code are ignored, so a note
+  that shows the syntax as an example is never treated as an index.
+- If a note changes after an update was planned (for example, you keep typing
+  while the confirmation is open, or sync brings in a newer copy), that note
+  is left untouched and the notice tells you to run the command again.
 - All updates go through a confirmation modal that lists what will be added
   and removed before any file is touched.
 

@@ -26,9 +26,10 @@ function plan(
       source: "filename",
     },
     status: "changed",
+    sourceContent: "",
     childFiles: [],
     generatedLinks: [],
-    stats: { added: [], removed: [], unchanged: [], ...stats },
+    stats: { added: [], removed: [], unchanged: [], relinked: [], ...stats },
     nextContent: null,
     error,
   };
@@ -49,6 +50,14 @@ describe("plan summaries", () => {
     ]);
 
     expect(summaries).toEqual(["Art: +2 / -1", "Science: +0 / -0"]);
+  });
+
+  it("mentions relinked links only when there are some", () => {
+    const summaries = changedPlanSummaries([
+      plan("Art", { added: ["A"], relinked: ["Notes → X/Notes"] }),
+    ]);
+
+    expect(summaries).toEqual(["Art: +1 / -0 / ~1 relinked"]);
   });
 
   it("flattens per-link changes across plans", () => {

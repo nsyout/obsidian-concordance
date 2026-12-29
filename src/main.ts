@@ -13,9 +13,10 @@ import {
   validateSettings,
 } from "./indexing";
 import type { IndexingContext } from "./indexing";
-import { ConcordanceSettingTab, DEFAULT_SETTINGS, createDefaultSettings } from "./settings";
+import { ConcordanceSettingTab, createDefaultSettings, normalizeSettings } from "./settings";
 import type { ConcordanceSettings } from "./settings";
 import type { UpdatePlan } from "./types";
+import { formatLinkCounts } from "./ui";
 
 export default class ConcordancePlugin extends Plugin {
   settings: ConcordanceSettings = createDefaultSettings();
@@ -28,7 +29,7 @@ export default class ConcordancePlugin extends Plugin {
       id: "update-current-index",
       name: "Update current index",
       callback: () => {
-        void this.updateCurrentIndex();
+        void this.runCommand(() => this.updateCurrentIndex());
       },
     });
 
@@ -36,7 +37,7 @@ export default class ConcordancePlugin extends Plugin {
       id: "update-all-indexes",
       name: "Update all indexes",
       callback: () => {
-        void this.updateAllIndexes();
+        void this.runCommand(() => this.updateAllIndexes());
       },
     });
 
@@ -44,23 +45,52 @@ export default class ConcordancePlugin extends Plugin {
       id: "check-index-updates",
       name: "Check indexes for updates",
       callback: () => {
-        void this.checkIndexUpdates();
+        void this.runCommand(() => this.checkIndexUpdates());
       },
     });
   }
 
   async loadSettings(): Promise<void> {
-    const data = (await this.loadData()) as Partial<ConcordanceSettings> | null;
-    this.settings = {
-      ...DEFAULT_SETTINGS,
-      ...data,
-      excludedFolders: data?.excludedFolders ?? DEFAULT_SETTINGS.excludedFolders,
-      excludedFilenameTerms: data?.excludedFilenameTerms ?? DEFAULT_SETTINGS.excludedFilenameTerms,
-    };
+    this.settings = normalizeSettings(await this.loadData());
   }
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+  }
+
+  /**
+   * Commands fire and forget, so an error thrown inside one would otherwise
+   * vanish. Tell the user something went wrong and keep the details in the
+   * console.
+   */
+  private async runCommand(command: () => Promise<void>): Promise<void> {
+    try {
+      await command();
+    } catch (error) {
+      console.error("Concordance:", error);
+      new Notice(`Concordance failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * Write a plan only if the note still holds the content the plan was made
+   * from. vault.process hands over what is on disk now; anything typed, synced
+   * or changed by another plugin since the preview would be lost by writing
+   * the planned content over it, so such a note is left as it is.
+   */
+  private async writePlan(plan: UpdatePlan & { nextContent: string }): Promise<boolean> {
+    let written = false;
+
+    await this.app.vault.process(plan.index.file, (current) => {
+      if (current !== plan.sourceContent) {
+        return current;
+      }
+
+      written = true;
+      return plan.nextContent;
+    });
+
+    return written;
   }
 
   private context(): IndexingContext {
@@ -126,11 +156,15 @@ export default class ConcordancePlugin extends Plugin {
       return;
     }
 
-    const nextContent = plan.nextContent;
-    await this.app.vault.process(index.file, () => nextContent);
-    new Notice(
-      `Updated ${index.file.basename}: +${plan.stats.added.length} / -${plan.stats.removed.length}`,
-    );
+    const written = await this.writePlan({ ...plan, nextContent: plan.nextContent });
+    if (!written) {
+      new Notice(
+        `${index.file.basename} changed after the update was planned, so nothing was written. Run the command again.`,
+      );
+      return;
+    }
+
+    new Notice(`Updated ${index.file.basename}: ${formatLinkCounts(plan.stats)}`);
   }
 
   private async updateAllIndexes(): Promise<void> {
@@ -164,16 +198,40 @@ export default class ConcordancePlugin extends Plugin {
         plan.status === "changed" && plan.nextContent !== null,
     );
 
+    let updated = 0;
+    const changedSincePlan: string[] = [];
+    const failed: string[] = [];
+
+    // One note failing, for example because it was deleted while the
+    // confirmation was open, must not stop the rest or go unreported.
     for (const plan of writablePlans) {
-      const nextContent = plan.nextContent;
-      await this.app.vault.process(plan.index.file, () => nextContent);
+      try {
+        if (await this.writePlan(plan)) {
+          updated += 1;
+        } else {
+          changedSincePlan.push(plan.index.file.basename);
+        }
+      } catch (error) {
+        console.error(`Concordance: could not update ${plan.index.file.path}`, error);
+        failed.push(plan.index.file.basename);
+      }
     }
 
     const skipped = plans.filter(
       (plan) => plan.status === "missing-block" || plan.status === "malformed-block",
     ).length;
 
-    new Notice(`Updated ${writablePlans.length} index(es). Skipped ${skipped}.`);
+    const parts = [`Updated ${updated} index(es). Skipped ${skipped}.`];
+    if (changedSincePlan.length > 0) {
+      parts.push(
+        `Left alone because they changed after the update was planned: ${changedSincePlan.join(", ")}.`,
+      );
+    }
+    if (failed.length > 0) {
+      parts.push(`Failed: ${failed.join(", ")}. See the developer console.`);
+    }
+
+    new Notice(parts.join(" "));
   }
 
   private async checkIndexUpdates(): Promise<void> {
