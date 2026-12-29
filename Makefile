@@ -23,7 +23,7 @@ help:
 	@echo ""
 	@echo "  See CONTRIBUTING.md for the branch and PR workflow."
 
-.PHONY: help pr install install-local dev build typecheck lint lint-fix test format format-check audit outdated qa security security-history clean bump bump-patch bump-minor bump-major release release-check release-patch release-minor release-major release-version
+.PHONY: help pr install install-local dev build typecheck lint lint-fix test format format-check audit outdated qa security security-history clean release release-check release-patch release-minor release-major release-version
 
 install:
 	npm install
@@ -103,19 +103,6 @@ security-history:
 
 clean:
 	rm -f main.js
-
-bump:
-	@if [ -z "$(VERSION)" ]; then echo "Usage: make bump VERSION=X.Y.Z (or patch|minor|major)" >&2; exit 1; fi
-	npm version $(VERSION)
-
-bump-patch:
-	npm version patch
-
-bump-minor:
-	npm version minor
-
-bump-major:
-	npm version major
 
 release-check:
 	@LATEST=$$(curl -fsSL https://raw.githubusercontent.com/obsidianmd/obsidian-releases/master/desktop-releases.json | jq -r '.latestVersion' 2>/dev/null); \

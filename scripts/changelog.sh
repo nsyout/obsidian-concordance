@@ -42,7 +42,7 @@ notable_reasons() {
     echo "a commit declares a breaking change"
   fi
 
-  if [ "$(scripts/suggest-bump.sh | cut -d'|' -f1)" = "major" ]; then
+  if [ "${version%%.*}" != "${last%%.*}" ]; then
     echo "the bump is a major"
   fi
 }
