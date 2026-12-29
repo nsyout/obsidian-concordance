@@ -44,6 +44,20 @@ block and prints `ALL PASS` or a count of failures.
 
 This is what caught the child prefix template losing its trailing space.
 
+## Running the duplicate-name probe
+
+`dupe-probe.js` measures what happens to existing links when a second note
+with the same name appears. It creates about 30 folders and changes the link
+settings while it runs, so it only runs in a vault named
+`concordance-dupe-probe` and refuses anywhere else. Make an empty folder with
+that name, open it as a vault, then:
+
+    obsidian vault=concordance-dupe-probe eval code="$(cat test-vault/dupe-probe.js)"
+
+It restores both link settings in a `finally` block. Delete the vault
+afterwards. Findings are in the "Duplicate note names" section of
+`docs/link-resolution.md`.
+
 ## Concordance fixtures
 
 `Concordance/` holds index notes covering every status the plugin reports, so

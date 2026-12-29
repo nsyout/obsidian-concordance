@@ -38,9 +38,10 @@ function plan(
   return {
     index: { file: file(basename), prefix: basename, displayName: basename, source: "filename" },
     status,
+    sourceContent: "",
     childFiles: [],
     generatedLinks: [],
-    stats: { added: [], removed: [], unchanged: [], ...stats },
+    stats: { added: [], removed: [], unchanged: [], relinked: [], ...stats },
     nextContent: status === "changed" ? "next content" : null,
     error: null,
     ...overrides,
@@ -48,13 +49,20 @@ function plan(
 }
 
 const processed: { path: string; content: string }[] = [];
+/** What vault.process finds on disk, by path. Unlisted notes hold "". */
+const disk = new Map<string, string>();
+/** Paths whose vault.process call throws, as for a note deleted mid-run. */
+const failing = new Set<string>();
 
 function createPlugin(activeFile: TFile | null = file("Art - Index - Art")) {
   const app = {
     workspace: { getActiveFile: () => activeFile },
     vault: {
       process: (target: TFile, fn: (data: string) => string) => {
-        processed.push({ path: target.path, content: fn("") });
+        if (failing.has(target.path)) {
+          return Promise.reject(new Error(`${target.path} is gone`));
+        }
+        processed.push({ path: target.path, content: fn(disk.get(target.path) ?? "") });
         return Promise.resolve("");
       },
     },
@@ -76,6 +84,8 @@ async function run(plugin: InstanceType<typeof ConcordancePlugin>, id: string) {
 beforeEach(() => {
   resetNoticeMessages();
   processed.length = 0;
+  disk.clear();
+  failing.clear();
   vi.clearAllMocks();
   indexing.createIndexingContext.mockReturnValue({ vault: {}, metadataCache: {} });
   indexing.validateSettings.mockReturnValue(null);
@@ -273,6 +283,17 @@ describe("update current index", () => {
     expect(processed).toEqual([{ path: "Art.md", content: "next content" }]);
     expect(noticeMessages).toEqual(["Updated Art: +2 / -1"]);
   });
+
+  it("mentions relinked links in the notice", async () => {
+    indexing.getIndexFileInfo.mockResolvedValue(plan("Art", "changed").index);
+    indexing.createUpdatePlan.mockResolvedValue(
+      plan("Art", "changed", {}, { relinked: ["Notes → X/Notes"] }),
+    );
+    modals.confirmCurrentUpdate.mockResolvedValue(true);
+    await runCurrent(createPlugin());
+
+    expect(noticeMessages).toEqual(["Updated Art: +0 / -0 / ~1 relinked"]);
+  });
 });
 
 describe("update all indexes", () => {
@@ -356,5 +377,84 @@ describe("check indexes for updates", () => {
 
     expect(modals.showUpdateCheck).not.toHaveBeenCalled();
     expect(noticeMessages).toEqual(["No index files found."]);
+  });
+});
+
+describe("writes that would overwrite newer edits", () => {
+  async function runCommand(id: string) {
+    const plugin = createPlugin();
+    await plugin.onload();
+    await run(plugin, id);
+  }
+
+  it("leaves the current index alone if it changed after planning", async () => {
+    indexing.getIndexFileInfo.mockResolvedValue(plan("Art", "changed").index);
+    indexing.createUpdatePlan.mockResolvedValue(plan("Art", "changed"));
+    modals.confirmCurrentUpdate.mockResolvedValue(true);
+    disk.set("Art.md", "typed while the dialog was open");
+    await runCommand("update-current-index");
+
+    expect(processed).toEqual([{ path: "Art.md", content: "typed while the dialog was open" }]);
+    expect(noticeMessages).toEqual([
+      "Art changed after the update was planned, so nothing was written. Run the command again.",
+    ]);
+  });
+
+  it("updates the rest and names the notes it left alone or could not write", async () => {
+    indexing.createAllUpdatePlans.mockResolvedValue([
+      plan("Art", "changed"),
+      plan("Edited", "changed"),
+      plan("Gone", "changed"),
+    ]);
+    modals.confirmBulkUpdate.mockResolvedValue({ confirmed: true, addMissingBlocks: false });
+    disk.set("Edited.md", "newer");
+    failing.add("Gone.md");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await runCommand("update-all-indexes");
+
+    expect(processed).toEqual([
+      { path: "Art.md", content: "next content" },
+      { path: "Edited.md", content: "newer" },
+    ]);
+    expect(noticeMessages).toEqual([
+      "Updated 1 index(es). Skipped 0. Left alone because they changed after the update was planned: Edited. Failed: Gone. See the developer console.",
+    ]);
+  });
+
+  it("reports an error thrown inside a command instead of dropping it", async () => {
+    indexing.createAllUpdatePlans.mockRejectedValue(new Error("read failed"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await runCommand("check-index-updates");
+
+    expect(noticeMessages).toEqual(["Concordance failed: read failed"]);
+  });
+});
+
+describe("loading hand-edited settings", () => {
+  it("replaces values of the wrong type with defaults", async () => {
+    const plugin = createPlugin();
+    (plugin as unknown as { savedData: unknown }).savedData = {
+      startMarker: null,
+      endMarker: 42,
+      autoIndexHeading: "Contents",
+      missingBlockBehavior: "sometimes",
+      excludedFolders: ["Archive", "", 7, "  "],
+      excludedFilenameTerms: "Draft",
+    };
+
+    await plugin.loadSettings();
+
+    expect(plugin.settings).toEqual({
+      ...DEFAULT_SETTINGS,
+      autoIndexHeading: "Contents",
+      excludedFolders: ["Archive"],
+    });
+  });
+
+  it("does not share the default lists with the loaded settings", async () => {
+    const plugin = createPlugin();
+    await plugin.loadSettings();
+
+    expect(plugin.settings.excludedFolders).not.toBe(DEFAULT_SETTINGS.excludedFolders);
   });
 });

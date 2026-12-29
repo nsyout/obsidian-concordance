@@ -34,6 +34,45 @@ export function createDefaultSettings(): ConcordanceSettings {
   };
 }
 
+/**
+ * Build settings from whatever data.json held. It can be hand-edited or come
+ * from an older version, so take a value only when it has the right type, and
+ * fall back to the default otherwise. A null marker would otherwise crash on
+ * first use, and an empty exclusion term would exclude every note.
+ */
+export function normalizeSettings(data: unknown): ConcordanceSettings {
+  const settings = createDefaultSettings();
+
+  if (typeof data !== "object" || data === null) {
+    return settings;
+  }
+
+  const saved = data as Record<string, unknown>;
+
+  for (const key of [...TEXT_KEYS, ...VERBATIM_KEYS]) {
+    const value = saved[key];
+    if (typeof value === "string") {
+      settings[key] = value;
+    }
+  }
+
+  for (const key of LINE_LIST_KEYS) {
+    const value = saved[key];
+    if (Array.isArray(value)) {
+      settings[key] = value
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+    }
+  }
+
+  if (saved.missingBlockBehavior === "never") {
+    settings.missingBlockBehavior = "never";
+  }
+
+  return settings;
+}
+
 function parseLines(value: string): string[] {
   return value
     .split("\n")

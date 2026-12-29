@@ -237,6 +237,12 @@ describe("settings validation", () => {
     expect(validateSettings(settings)).toBeNull();
   });
 
+  it("rejects an end marker the start marker would also match", () => {
+    expect(
+      validateSettings({ ...settings, startMarker: "%% toc %%", endMarker: "%% toc end %%" }),
+    ).toMatch(/end marker/);
+  });
+
   it("rejects a blank marker on either side", () => {
     expect(validateSettings({ ...settings, startMarker: "" })).toBe(
       "Concordance start and end markers must both be configured.",
@@ -587,5 +593,239 @@ describe("filename template matching", () => {
     expect(
       parseIndexFile(file("Anything.md"), { ...settings, indexFilenameTemplate: "Static" }),
     ).toBeNull();
+  });
+});
+
+describe("review fixes", () => {
+  const tagBlock = (tagName: string) =>
+    [`%% concordance:start mode="tag" tag="${tagName}" %%`, "%% concordance:end %%"].join("\n");
+
+  async function planFor(context: IndexingContext, index: TFile) {
+    const info = await getIndexFileInfo(context, index, settings);
+    expect(info).not.toBeNull();
+    return createUpdatePlan(context, info!, settings, false);
+  }
+
+  it("matches tags without regard to case, inline and in frontmatter", async () => {
+    const index = file("Tags.md");
+    const context = contextWithFiles(
+      [index, file("Inline.md"), file("Front.md"), file("Other.md")],
+      { [index.path]: tagBlock("project") },
+      {
+        "Inline.md": { tags: [tag("#Project")] },
+        "Front.md": { frontmatter: { tags: ["PROJECT"] } } as CachedMetadata,
+        "Other.md": { tags: [tag("#projects")] },
+      },
+    );
+
+    expect((await planFor(context, index)).generatedLinks).toEqual(["Front", "Inline"]);
+  });
+
+  it("links by full path when another note shares the name", async () => {
+    const index = file("Tags.md");
+    const context = contextWithFiles(
+      [index, file("X/Notes.md"), file("Y/notes.md"), file("Unique.md")],
+      { [index.path]: tagBlock("t") },
+      {
+        "X/Notes.md": { tags: [tag("#t")] },
+        "Y/notes.md": { tags: [tag("#t")] },
+        "Unique.md": { tags: [tag("#t")] },
+      },
+    );
+
+    expect((await planFor(context, index)).generatedLinks).toEqual([
+      "Unique",
+      "X/Notes",
+      "Y/notes",
+    ]);
+  });
+
+  it("links by full path when the same-named note is not itself indexed", async () => {
+    const index = file("Tags.md");
+    const context = contextWithFiles(
+      [index, file("X/Notes.md"), file("Archive/Notes.md")],
+      { [index.path]: tagBlock("t") },
+      { "X/Notes.md": { tags: [tag("#t")] } },
+    );
+
+    expect((await planFor(context, index)).generatedLinks).toEqual(["X/Notes"]);
+  });
+
+  it("keeps bare names when linkStyle asks for them, even if ambiguous", async () => {
+    const index = file("Tags.md");
+    const context = contextWithFiles(
+      [index, file("X/Notes.md"), file("Y/Notes.md")],
+      {
+        [index.path]: [
+          '%% concordance:start mode="tag" tag="t" linkStyle="name" %%',
+          "%% concordance:end %%",
+        ].join("\n"),
+      },
+      { "X/Notes.md": { tags: [tag("#t")] }, "Y/Notes.md": { tags: [tag("#t")] } },
+    );
+
+    expect((await planFor(context, index)).generatedLinks).toEqual(["Notes", "Notes"]);
+  });
+
+  it("ignores an empty excluded term instead of excluding everything", async () => {
+    const index = file("ART - Index - Art.md");
+    const context = contextWithFiles([index, file("ART - Anatomy.md")], {
+      [index.path]: ["%% concordance:start %%", "%% concordance:end %%"].join("\n"),
+    });
+    const loose = { ...settings, excludedFilenameTerms: [""] };
+    const plan = await createUpdatePlan(context, parseIndexFile(index, loose)!, loose, false);
+
+    expect(plan.generatedLinks).toEqual(["ART - Anatomy"]);
+  });
+
+  it("records the content the plan was made from", async () => {
+    const index = file("ART - Index - Art.md");
+    const content = ["%% concordance:start %%", "%% concordance:end %%"].join("\n");
+    const context = contextWithFiles([index], { [index.path]: content });
+    const plan = await createUpdatePlan(context, parseIndexFile(index, settings)!, settings, false);
+
+    expect(plan.sourceContent).toBe(content);
+  });
+
+  it("reads a bounded number of notes at a time across a large vault", async () => {
+    const files = Array.from({ length: 230 }, (_, i) => file(`Note ${i}.md`));
+    const base = contextWithFiles(files, {});
+    let inFlight = 0;
+    let peak = 0;
+    const vault = {
+      ...base.vault,
+      getMarkdownFiles: () => files,
+      cachedRead: async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        inFlight -= 1;
+        return "";
+      },
+    } as unknown as Vault;
+
+    await createAllUpdatePlans({ ...base, vault }, settings);
+
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(50);
+  });
+});
+
+describe("relinking when link text changes", () => {
+  /**
+   * Stand-in for Obsidian's lookup: an exact vault path wins, otherwise the
+   * first note whose name matches without regard to case. `bareNameOwner`
+   * pins which note a bare name opens, as Obsidian's ranking would.
+   */
+  function withResolver(
+    context: IndexingContext,
+    files: TFile[],
+    bareNameOwner: Record<string, string> = {},
+  ): IndexingContext {
+    const metadataCache = {
+      getFileCache: context.metadataCache.getFileCache.bind(context.metadataCache),
+      getFirstLinkpathDest: (linkpath: string) => {
+        const exact = files.find((f) => f.path === `${linkpath}.md`);
+        if (exact) return exact;
+        const owner = bareNameOwner[linkpath];
+        if (owner) return files.find((f) => f.path === owner) ?? null;
+        return files.find((f) => f.basename.toLowerCase() === linkpath.toLowerCase()) ?? null;
+      },
+    } as unknown as MetadataCache;
+    return { ...context, metadataCache };
+  }
+
+  const tagIndex = (links: string[]) =>
+    [
+      '%% concordance:start mode="tag" tag="t" %%',
+      ...links.map((link) => `- [[${link}]]`),
+      "%% concordance:end %%",
+    ].join("\n");
+
+  async function planFor(context: IndexingContext, index: TFile) {
+    const info = await getIndexFileInfo(context, index, settings);
+    return createUpdatePlan(context, info!, settings, false);
+  }
+
+  it("keeps the alias and heading when a bare name becomes a path", async () => {
+    const index = file("Tags.md");
+    const files = [index, file("X/Notes.md"), file("Y/Notes.md")];
+    const context = withResolver(
+      contextWithFiles(
+        files,
+        { [index.path]: tagIndex(["Notes#Heading|My notes"]) },
+        { "X/Notes.md": { tags: [tag("#t")] }, "Y/Notes.md": { tags: [tag("#t")] } },
+      ),
+      files,
+      { Notes: "X/Notes.md" },
+    );
+    const plan = await planFor(context, index);
+
+    expect(plan.nextContent).toContain("- [[X/Notes#Heading|My notes]]");
+    expect(plan.nextContent).toContain("- [[Y/Notes]]");
+    expect(plan.stats).toEqual({
+      added: ["Y/Notes"],
+      removed: [],
+      unchanged: [],
+      relinked: ["Notes → X/Notes"],
+    });
+  });
+
+  it("relinks a path that went back to a bare name once the duplicate is gone", async () => {
+    const index = file("Tags.md");
+    const files = [index, file("X/Notes.md")];
+    const context = withResolver(
+      contextWithFiles(
+        files,
+        { [index.path]: tagIndex(["X/Notes|My notes"]) },
+        { "X/Notes.md": { tags: [tag("#t")] } },
+      ),
+      files,
+    );
+    const plan = await planFor(context, index);
+
+    expect(plan.nextContent).toContain("- [[Notes|My notes]]");
+    expect(plan.stats.relinked).toEqual(["X/Notes → Notes"]);
+    expect(plan.stats.added).toEqual([]);
+    expect(plan.stats.removed).toEqual([]);
+  });
+
+  it("counts an old link as removed when it now opens a note outside the index", async () => {
+    // A same-named note at the vault root takes over bare links, as the probe
+    // showed. The old [[Notes]] now opens that note, not X/Notes, so it is not
+    // the same link any more and its alias is not carried over.
+    const index = file("Tags.md");
+    const files = [index, file("Notes.md"), file("X/Notes.md")];
+    const context = withResolver(
+      contextWithFiles(
+        files,
+        { [index.path]: tagIndex(["Notes|My notes"]) },
+        { "X/Notes.md": { tags: [tag("#t")] } },
+      ),
+      files,
+      { Notes: "Notes.md" },
+    );
+    const plan = await planFor(context, index);
+
+    expect(plan.nextContent).toContain("- [[X/Notes]]");
+    expect(plan.stats).toEqual({
+      added: ["X/Notes"],
+      removed: ["Notes"],
+      unchanged: [],
+      relinked: [],
+    });
+  });
+
+  it("falls back to matching by text when the cache cannot resolve links", async () => {
+    const index = file("Tags.md");
+    const context = contextWithFiles(
+      [index, file("X/Notes.md"), file("Y/Notes.md")],
+      { [index.path]: tagIndex(["Notes|My notes"]) },
+      { "X/Notes.md": { tags: [tag("#t")] }, "Y/Notes.md": { tags: [tag("#t")] } },
+    );
+    const plan = await planFor(context, index);
+
+    expect(plan.stats.relinked).toEqual([]);
+    expect(plan.stats.removed).toEqual(["Notes"]);
   });
 });

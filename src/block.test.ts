@@ -7,7 +7,9 @@ import {
   extractWikilinkTargets,
   getLinkStats,
   inspectGeneratedBlock,
+  maskCode,
   replaceGeneratedBlock,
+  startMarkerMatchesEndMarker,
 } from "./block";
 import type { ConcordanceSettings } from "./settings";
 
@@ -265,11 +267,40 @@ describe("link statistics", () => {
       added: ["New"],
       removed: ["Gone"],
       unchanged: ["Kept"],
+      relinked: [],
     });
   });
 
   it("treats both sides being empty as no change at all", () => {
-    expect(getLinkStats([], [])).toEqual({ added: [], removed: [], unchanged: [] });
+    expect(getLinkStats([], [])).toEqual({
+      added: [],
+      removed: [],
+      unchanged: [],
+      relinked: [],
+    });
+  });
+
+  it("reports a changed link text for the same note as relinked, not removed and added", () => {
+    const relinks = new Map([["X/Notes", "Notes"]]);
+
+    expect(getLinkStats(["Notes", "Gone"], ["X/Notes", "New"], relinks)).toEqual({
+      added: ["New"],
+      removed: ["Gone"],
+      unchanged: [],
+      relinked: ["Notes → X/Notes"],
+    });
+  });
+
+  it("carries an alias and subpath across a relink", () => {
+    const block = "- [[Notes#Heading|My notes]]\n- [[Other|Kept]]";
+    const preserved = collectPreservedLinkParts(block, new Map([["X/Notes", "Notes"]]));
+
+    expect(preserved.get("X/Notes")).toEqual({
+      target: "X/Notes",
+      subpath: "#Heading",
+      alias: "My notes",
+    });
+    expect(preserved.get("Other")?.alias).toBe("Kept");
   });
 });
 
@@ -314,5 +345,129 @@ describe("custom markers", () => {
       status: "malformed-block",
       error: "Concordance start and end markers must appear exactly once each.",
     });
+  });
+});
+
+describe("markers inside code", () => {
+  const example = [
+    "How to use it:",
+    "```",
+    '%% concordance:start mode="folder" %%',
+    "%% concordance:end %%",
+    "```",
+  ].join("\n");
+
+  it("ignores markers shown in a fenced code block", () => {
+    expect(inspectGeneratedBlock(example, settings).status).toBe("missing-block");
+  });
+
+  it("ignores markers shown in a tilde fence opened by a longer run", () => {
+    const content = [
+      "~~~~",
+      "%% concordance:start %%",
+      "~~~",
+      "%% concordance:end %%",
+      "~~~~",
+    ].join("\n");
+
+    expect(inspectGeneratedBlock(content, settings).status).toBe("missing-block");
+  });
+
+  it("ignores markers shown in inline code", () => {
+    const content = "Put `%% concordance:start %%` and `%% concordance:end %%` in a note.";
+
+    expect(inspectGeneratedBlock(content, settings).status).toBe("missing-block");
+  });
+
+  it("rewrites the real block and leaves an example next to it alone", () => {
+    const content = [example, "", "%% concordance:start %%", "%% concordance:end %%"].join("\n");
+    const result = replaceGeneratedBlock(
+      content,
+      buildGeneratedBlock(["Note"], settings),
+      false,
+      settings,
+    );
+
+    expect(result.status).toBe("found");
+    if (result.status !== "found") return;
+    expect(result.nextContent).toBe(
+      [example, "", "%% concordance:start %%", "- [[Note]]", "%% concordance:end %%"].join("\n"),
+    );
+  });
+
+  it("keeps the length and line breaks of what it masks", () => {
+    const content = "a `code` b\n```\nx\n```\nc";
+    const masked = maskCode(content);
+
+    expect(masked).toHaveLength(content.length);
+    expect(masked.split("\n")).toHaveLength(content.split("\n").length);
+    expect(masked.startsWith("a ")).toBe(true);
+    expect(masked.endsWith("\nc")).toBe(true);
+  });
+});
+
+describe("marker matching", () => {
+  it("tolerates missing whitespace in the end marker as it does in the start", () => {
+    const content = ["%%concordance:start%%", "%%concordance:end%%"].join("\n");
+
+    expect(inspectGeneratedBlock(content, settings).status).toBe("found");
+  });
+
+  it("does not take a longer word for the start marker", () => {
+    const content = [
+      "%% concordance:startled %%",
+      "%% concordance:start %%",
+      "%% concordance:end %%",
+    ].join("\n");
+
+    expect(inspectGeneratedBlock(content, settings).status).toBe("found");
+  });
+
+  it("does not take an end marker that extends the start marker's word for a start", () => {
+    const toc = { ...settings, startMarker: "%% toc %%", endMarker: "%% toc-end %%" };
+    const content = ["%% toc %%", "- [[a]]", "%% toc-end %%"].join("\n");
+
+    expect(inspectGeneratedBlock(content, toc).status).toBe("found");
+    expect(startMarkerMatchesEndMarker(toc)).toBe(false);
+  });
+
+  it("detects an end marker that reads as the start marker with an attribute", () => {
+    const toc = { ...settings, startMarker: "%% toc %%", endMarker: "%% toc end %%" };
+
+    expect(startMarkerMatchesEndMarker(toc)).toBe(true);
+    expect(startMarkerMatchesEndMarker(settings)).toBe(false);
+  });
+});
+
+describe("line endings", () => {
+  it("keeps a CRLF note CRLF when it rewrites the block", () => {
+    const content = "Intro\r\n%% concordance:start %%\r\n%% concordance:end %%\r\nOutro";
+    const result = replaceGeneratedBlock(
+      content,
+      buildGeneratedBlock(["A", "B"], settings),
+      false,
+      settings,
+    );
+
+    expect(result.status).toBe("found");
+    if (result.status !== "found") return;
+    expect(result.nextContent).toBe(
+      "Intro\r\n%% concordance:start %%\r\n- [[A]]\r\n- [[B]]\r\n%% concordance:end %%\r\nOutro",
+    );
+  });
+
+  it("keeps a CRLF note CRLF when it appends a missing block", () => {
+    const result = replaceGeneratedBlock(
+      "Intro\r\n",
+      buildGeneratedBlock(["A"], settings),
+      true,
+      settings,
+    );
+
+    expect(result.status).toBe("found");
+    if (result.status !== "found") return;
+    expect(result.nextContent).toBe(
+      "Intro\r\n\r\n## Index\r\n%% concordance:start %%\r\n- [[A]]\r\n%% concordance:end %%\r\n",
+    );
   });
 });

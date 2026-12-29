@@ -10,6 +10,50 @@ Otherwise skip it and let autogen handle the routine releases.
 Format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Upgrading
+
+Nothing you configured stops working. The first update after upgrading may
+still change some indexes, so if your vault is in git, expect a diff:
+
+- **Notes that share a name** get full-path links under `linkStyle="auto"`:
+  `[[Notes]]` becomes `[[X/Notes]]`. The confirmation lists these as relinked,
+  and aliases and headings are kept. Set `linkStyle="name"` to keep bare names.
+- **Tag-mode indexes** may gain notes whose tags differ only in case, such as
+  `#Project` in a `tag="project"` index, because Obsidian treats them as one
+  tag.
+- **Index notes with Windows (CRLF) line endings** get a one-time,
+  whitespace-only change as the block is rewritten to match the note.
+
+### Fixed
+
+- Confirming an update no longer overwrites edits made after the update was
+  planned. Such a note is left alone and named in the notice.
+- Markers inside fenced code blocks and inline code are ignored. Previously a
+  note showing the syntax as an example could be rewritten by "Update all".
+- Tag mode matches tags without regard to case, as Obsidian does.
+- `linkStyle="auto"` links by full path when another note shares the name,
+  instead of writing duplicate `[[Name]]` links that all open one note.
+- When a link's text changes but it still opens the same note (for example
+  `[[Notes]]` becoming `[[X/Notes]]` once a second note named Notes exists),
+  its alias and heading are kept, and the confirmation lists it as relinked
+  instead of one link removed and another added.
+- The end marker tolerates missing whitespace the same way the start marker
+  does, and a longer word such as `%% concordance:startled %%` no longer
+  counts as a start marker.
+- Settings reject an end marker that the start marker would also match.
+- Blocks written into a CRLF note use CRLF.
+- Errors inside a command are reported instead of silently dropped, and a
+  failure on one note during "Update all" no longer stops the rest.
+- Hand-edited or invalid `data.json` values fall back to defaults; an empty
+  excluded term no longer excludes every note.
+
+### Changed
+
+- "Update all" and "Check indexes" read notes in batches instead of all at
+  once, to limit memory use in large vaults.
+
 ## [0.2.0] - 2026-08-20
 
 Settings become searchable, and compatibility narrows to Obsidian 1.13+.

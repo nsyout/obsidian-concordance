@@ -40,11 +40,14 @@ export function planNames(plans: UpdatePlan[]): string[] {
   return plans.map((plan) => plan.index.file.basename);
 }
 
+/** "+2 / -1", with " / ~1 relinked" only when something was relinked. */
+export function formatLinkCounts(stats: LinkStats): string {
+  const counts = `+${stats.added.length} / -${stats.removed.length}`;
+  return stats.relinked.length > 0 ? `${counts} / ~${stats.relinked.length} relinked` : counts;
+}
+
 export function changedPlanSummaries(plans: UpdatePlan[]): string[] {
-  return plans.map(
-    (plan) =>
-      `${plan.index.file.basename}: +${plan.stats.added.length} / -${plan.stats.removed.length}`,
-  );
+  return plans.map((plan) => `${plan.index.file.basename}: ${formatLinkCounts(plan.stats)}`);
 }
 
 export function linkChangeSummaries(plans: UpdatePlan[], key: keyof LinkStats): string[] {
