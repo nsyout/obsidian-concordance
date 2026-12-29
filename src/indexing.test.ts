@@ -413,7 +413,7 @@ describe("property values that are not strings", () => {
 
 describe("recognising index files", () => {
   it("ignores anything that is not markdown", () => {
-    const attachment = { ...file("ART - Index - Art.md"), extension: "png" } as TFile;
+    const attachment = { ...file("ART - Index - Art.md"), extension: "png" };
 
     expect(parseIndexFile(attachment, settings)).toBeNull();
   });
@@ -613,7 +613,7 @@ describe("review fixes", () => {
       { [index.path]: tagBlock("project") },
       {
         "Inline.md": { tags: [tag("#Project")] },
-        "Front.md": { frontmatter: { tags: ["PROJECT"] } } as CachedMetadata,
+        "Front.md": { frontmatter: { tags: ["PROJECT"] } },
         "Other.md": { tags: [tag("#projects")] },
       },
     );

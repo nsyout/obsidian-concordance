@@ -137,7 +137,7 @@ describe("writing control values", () => {
     const keys = Object.keys(DEFAULT_SETTINGS) as (keyof ConcordanceSettings)[];
 
     for (const key of keys) {
-      await tab.setControlValue(key, tab.getControlValue(key) as string);
+      await tab.setControlValue(key, tab.getControlValue(key));
     }
 
     expect(plugin.settings).toEqual(DEFAULT_SETTINGS);

@@ -33,13 +33,13 @@
     "@types/node": "26.6.6",
     "@vitest/coverage-v8": "5.1.0",
     "esbuild": "0.28.2",
-    "eslint": "10.14.0",
+    "eslint": "10.17.0",
     "eslint-config-prettier": "10.1.8",
-    "eslint-plugin-obsidianmd": "0.4.2",
+    "eslint-plugin-obsidianmd": "0.6.0",
     "obsidian": "1.14.4",
     "prettier": "3.9.10",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.72.1",
+    "typescript-eslint": "8.79.0",
     "vitest": "5.1.0"
   }
 }
