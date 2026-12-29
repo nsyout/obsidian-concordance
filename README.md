@@ -175,8 +175,15 @@ Build instructions, project layout, and release workflow live in
 
 ## Disclosure
 
-Developed with assistance from AI. All changes are reviewed and tested by the
-maintainer.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/0rwx/AI-W-dark.svg">
+  <img alt="0rwx W: AI collaboration" src="docs/0rwx/AI-W-light.svg" width="100">
+</picture>
+
+This repository is labelled **W: AI collaboration** under the
+[0rwx](https://0rwx.com/) framework, meaning AI had read-write access to the
+work. All changes are reviewed and tested by the maintainer. (0rwx logos by
+Namtao Productions, CC0.)
 
 ## License
 
