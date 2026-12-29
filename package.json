@@ -1,6 +1,6 @@
 {
   "name": "obsidian-concordance",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Generate safe Markdown indexes from folders, tags, properties, and filename patterns in Obsidian.",
   "main": "main.js",
   "type": "module",
