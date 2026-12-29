@@ -18,7 +18,9 @@ make help            # every target, if you have been away a while
 
 `npm install` points `core.hooksPath` at `.githooks`, so `git push` runs the
 full `qa` suite first. It takes about four seconds. Bypass it deliberately
-with `git push --no-verify` or `SKIP_HOOKS=1 git push`.
+with `git push --no-verify` or `SKIP_HOOKS=1 git push`. A push of only tags
+skips it: a release tag points at a commit already on `main`, and a failed
+check there would strand the release after its PR merged.
 
 ## Manual testing in Obsidian
 
@@ -365,6 +367,8 @@ it. `scripts/release.sh` drives the whole sequence instead:
 
 Pushing the tag triggers `.github/workflows/release.yml`, which:
 
+- Refuses a tag whose commit is not on `main`, since the ruleset protects
+  the branch and not tags
 - Re-runs typecheck, lint, tests, both API floor checks, audit, and the
   production build as a clean-room rebuild
 - Verifies `manifest.json`'s version matches the pushed tag
@@ -453,16 +457,19 @@ The script is resumable because each step is ordinary git and gh.
 --ff-only origin/main` names the ref and cannot be ambiguous, which is what
   the script now does. Recover by tagging by hand as above.
 
-- **Tag pushed but the workflow failed.** Fix the cause, delete the tag on
-  both sides (`git tag -d X.Y.Z && git push --delete origin X.Y.Z`), and
-  re-push it. The version in `manifest.json` is already correct.
+- **Tag pushed but the workflow failed.** Fix the cause through a PR, delete
+  the tag on both sides (`git tag -d X.Y.Z && git push --delete origin X.Y.Z`),
+  and run `make release`, which sees a version on `main` with no tag and only
+  tags it. Not `make release-version`: the version is already correct, so
+  that stops with "Version not changed".
 
 ### Where the version lives
 
-Three files have to agree, and the release workflow fails the build if they
-do not:
+Four files carry the version. The release workflow fails the build if
+`manifest.json` does not match the tag:
 
 - `package.json` — source of truth for `npm version`
+- `package-lock.json` — rewritten by `npm version` to match `package.json`
 - `manifest.json` — what Obsidian reads to offer an update
 - `versions.json` — maps each plugin version to the `minAppVersion` it needs,
   so users on older Obsidian are served the last compatible release instead

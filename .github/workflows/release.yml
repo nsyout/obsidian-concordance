@@ -16,6 +16,18 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Full history, so the next step can tell whether the tag is on main.
+          fetch-depth: 0
+
+      - name: Verify the tag is on main
+        run: |
+          # The ruleset protects main, not tags. Without this, a tag on an
+          # unmerged commit would publish code that never went through a PR.
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Tag $GITHUB_REF_NAME is not on main; refusing to release." >&2
+            exit 1
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7

@@ -1,15 +1,26 @@
 #!/usr/bin/env sh
-# Local gate for a push-to-main workflow.
+# Local gate for a branch push.
 #
-# CI still checks after the fact and the release workflow gates what ships, but
-# on a repo where main is pushed directly, this is the only step that runs
-# before the code leaves the machine.
+# CI checks every pull request and the release workflow gates what ships. This
+# runs the same checks before the code leaves the machine, so a failure shows
+# up here rather than in a red pull request.
+#
+# A push of only tags is not checked. A release tag points at a commit that is
+# already on main, and a failed check at that point would strand the release
+# after its pull request merged.
 #
 # Bypass deliberately with:  git push --no-verify
 # Or for a run of pushes:    SKIP_HOOKS=1 git push
 
 if [ -n "${SKIP_HOOKS:-}" ]; then
   printf 'pre-push: skipped (SKIP_HOOKS set)\n'
+  exit 0
+fi
+
+# git gives one line per pushed ref: <local ref> <local sha> <remote ref> <remote sha>
+refs=$(cat)
+if [ -n "$refs" ] && ! printf '%s\n' "$refs" | grep -qv '^refs/tags/'; then
+  printf 'pre-push: skipped (only tags pushed)\n'
   exit 0
 fi
 
