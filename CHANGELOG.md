@@ -10,7 +10,11 @@ Otherwise skip it and let autogen handle the routine releases.
 Format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-29
+
+Fixes from an adversarial review. Two of them stop an update from destroying
+content: edits made while a confirmation was open, and examples shown in code
+blocks.
 
 ### Upgrading
 
